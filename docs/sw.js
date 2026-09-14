@@ -1,7 +1,7 @@
 /* KAAX service worker — hace que la app abra con cero internet.
  *
  * Tres cachés, tres políticas distintas:
- *   kaax-shell-v2  la app en sí (html/js/css/fuentes/leaflet). Precargada en la
+ *   kaax-shell-v3  la app en sí (html/js/css/fuentes/leaflet). Precargada en la
  *                  instalación y servida RED PRIMERO con tope de 3 s: con
  *                  internet siempre corres la última versión, y sin internet
  *                  el caché responde igual. Al revés (caché primero) cada
@@ -14,7 +14,7 @@
  * Nada de esto toca a la Raspberry: la Pi se habla por wss:// y https:// en vivo,
  * y esas peticiones pasan de largo (ver el bypass en fetch).
  */
-const SHELL = "kaax-shell-v2";
+const SHELL = "kaax-shell-v3";
 const TILES = "kaax-tiles-v1";
 const LIB   = "kaax-lib-v1";
 
@@ -27,6 +27,8 @@ const ASSETS = [
   "vendor/leaflet/images/layers-2x.png",
   "vendor/chart.umd.min.js", "vendor/fonts/fonts.css",
   "assets/logo_sm.png", "assets/logo_k_sm.png",
+  "assets/favicon-32.png", "assets/favicon-180.png",
+  "assets/favicon-192.png", "assets/favicon-512.png",
 ];
 
 self.addEventListener("install", (e) => {

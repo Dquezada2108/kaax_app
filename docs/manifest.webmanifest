@@ -10,7 +10,23 @@
   "theme_color": "#0077b6",
   "lang": "es",
   "icons": [
-    { "src": "assets/logo_k_sm.png", "sizes": "any", "type": "image/png", "purpose": "any" },
-    { "src": "assets/logo_k_sm.png", "sizes": "any", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "assets/favicon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/favicon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/favicon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }
