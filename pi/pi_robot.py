@@ -29,10 +29,12 @@ import argparse, asyncio, json, os, secrets, shutil, ssl, subprocess, sys, time
 
 from aiohttp import web, ClientSession
 
+# Token, CORS con lista blanca y middleware que exige ambos: ver kaax_security.py
+from kaax_security import TOKEN, cors, need_token, redact, security_mw
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.join(HERE, "..", "docs")
 CERT_DIR = os.path.join(HERE, "certs")
-TOKEN_FILE = os.path.join(HERE, "kaax_token.txt")
 
 PIN_ESC_R, PIN_ESC_L, PIN_ROL_R, PIN_ROL_L = 18, 19, 12, 13
 NEUTRAL, MIN_US, MAX_US = 1500, 1100, 1900
@@ -210,60 +212,10 @@ async def telemetry(app):
             try: await ws.send_str(msg)
             except Exception: clients.discard(ws)
 
-# ---- CORS ------------------------------------------------------------------
-# La GUI ahora es cross-origin (vive en GitHub Pages), así que cada endpoint
-# necesita cabeceras CORS y hay que contestar el preflight OPTIONS.
-def cors(request, extra=None):
-    h = {
-        "Access-Control-Allow-Origin": request.headers.get("Origin", "*"),
-        "Access-Control-Allow-Headers": "Content-Type, X-Kaax-Token",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Max-Age": "600",
-        "Vary": "Origin",
-    }
-    h.update(extra or {})
-    return h
-
-@web.middleware
-async def cors_mw(request, handler):
-    if request.method == "OPTIONS":
-        return web.Response(status=204, headers=cors(request))
-    resp = await handler(request)
-    for k, v in cors(request).items():
-        resp.headers.setdefault(k, v)
-    return resp
-
-# ---- token para las acciones destructivas ----------------------------------
-def load_token():
-    t = os.environ.get("KAAX_TOKEN", "").strip()
-    if t:
-        return t
-    if os.path.exists(TOKEN_FILE):
-        return open(TOKEN_FILE).read().strip()
-    t = secrets.token_urlsafe(24)
-    try:
-        with open(TOKEN_FILE, "w") as f:
-            f.write(t)
-        os.chmod(TOKEN_FILE, 0o600)
-        print("Token de administración generado en", TOKEN_FILE)
-    except Exception as e:
-        print("No se pudo guardar el token:", e)
-    return t
-
-TOKEN = load_token()
-
-def need_token(request):
-    """Compara en tiempo constante: un == normal filtra el token por timing."""
-    got = request.headers.get("X-Kaax-Token", "")
-    if not secrets.compare_digest(got, TOKEN):
-        raise web.HTTPUnauthorized(
-            text=json.dumps({"error": "Token incorrecto. Pégalo en Ajustes → Raspberry (está en pi/kaax_token.txt)."}),
-            content_type="application/json", headers=cors(request))
-
-def run(cmd, timeout=15):
+def run(cmd, timeout=15, stdin=None):
     """Ejecuta sin shell. Devuelve (ok, salida)."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin)
         return p.returncode == 0, (p.stdout + p.stderr).strip()
     except subprocess.TimeoutExpired:
         return False, "timeout"
@@ -395,10 +347,10 @@ async def system_status(request):
 
 async def system_logs(request):
     n = min(int(request.query.get("lines", 60)), 500)
+    # Solo el log del servicio. Antes, si fallaba, caía al journal COMPLETO de
+    # la Pi, que incluye los comandos de sudo con sus argumentos.
     ok, out = run(["journalctl", "-u", SERVICE_NAME, "-n", str(n), "--no-pager", "--output", "short-iso"])
-    if not ok or not out:
-        ok, out = run(["journalctl", "-n", str(n), "--no-pager", "--output", "short-iso"])
-    return web.json_response({"ok": ok, "lines": out.splitlines()[-n:]})
+    return web.json_response({"ok": ok, "lines": redact(out).splitlines()[-n:]})
 
 async def wifi_scan(request):
     need_token(request)
@@ -418,10 +370,7 @@ def arm_revert(minutes):
     """Red de seguridad: si el cambio a tu red falla, la Pi vuelve sola al
     hotspot. Va como timer transitorio de systemd para que sobreviva aunque
     este proceso se caiga — que es justo cuando más falta hace."""
-    run(["sudo", "-n", "systemctl", "stop", "kaax-revert.timer"])
-    return run(["sudo", "-n", "systemd-run", "--unit=kaax-revert",
-                f"--on-active={int(minutes)}min",
-                "nmcli", "connection", "up", HOTSPOT_NAME])
+    return run(["sudo", "-n", "/usr/local/sbin/kaax-netctl", "revert-arm", str(int(minutes))])
 
 async def system_action(request):
     need_token(request)
@@ -441,8 +390,7 @@ async def system_action(request):
         return web.json_response({"ok": True, "detail": "Apagando. Espera a que el LED verde deje de parpadear antes de cortar la corriente."})
 
     if action == "wifi_hotspot":
-        run(["sudo", "-n", "systemctl", "stop", "kaax-revert.timer"])
-        ok, out = run(["sudo", "-n", "nmcli", "connection", "up", HOTSPOT_NAME], timeout=30)
+        ok, out = run(["sudo", "-n", "/usr/local/sbin/kaax-netctl", "hotspot"], timeout=30)
         return web.json_response({"ok": ok, "detail": out or f"Hotspot {HOTSPOT_NAME} arriba."})
 
     if action == "wifi_client":
@@ -454,17 +402,18 @@ async def system_action(request):
         # ya no puedes pedirle nada a la Pi.
         arm_revert(mins)
         psk = body.get("psk") or ""
-        cmd = ["sudo", "-n", "nmcli", "device", "wifi", "connect", ssid]
-        if psk:
-            cmd += ["password", psk]
-        ok, out = run(cmd, timeout=45)
+        if "\n" in ssid or "\n" in psk or "\r" in ssid or "\r" in psk:
+            return web.json_response({"error": "El SSID y la clave no pueden tener saltos de línea."}, status=400)
+        # SSID y clave por stdin: en argv la clave se ve en `ps` y en los logs
+        # de sudo. kaax-netctl valida largo y caracteres antes de usarlos.
+        ok, out = run(["sudo", "-n", "/usr/local/sbin/kaax-netctl", "connect"], timeout=45, stdin=f"{ssid}\n{psk}\n")
         return web.json_response({
             "ok": ok, "detail": out,
             "note": f"Vuelvo al hotspot en {mins} min salvo que confirmes con 'cancel_revert'.",
         })
 
     if action == "cancel_revert":
-        ok, out = run(["sudo", "-n", "systemctl", "stop", "kaax-revert.timer"])
+        ok, out = run(["sudo", "-n", "/usr/local/sbin/kaax-netctl", "revert-cancel"])
         return web.json_response({"ok": ok, "detail": "Regreso automático cancelado. La Pi se queda en esta red."})
 
     if action == "update":
@@ -507,7 +456,7 @@ async def ca_cert(request):
 
 # ---- arranque --------------------------------------------------------------
 def build_app(robot_id, tls):
-    app = web.Application(middlewares=[cors_mw])
+    app = web.Application(middlewares=[security_mw])
     app["id"] = robot_id
     app["tls"] = tls
     app.add_routes([
@@ -554,7 +503,8 @@ async def run_servers(robot_id, http_port, https_port):
         print("Sin certificados: solo http. Corre pi/setup_tls.sh para habilitar wss://\n"
               "  (sin TLS, la GUI de GitHub Pages NO podrá conectarse por bloqueo de contenido mixto)")
 
-    print(f"Token de administración: {TOKEN}")
+    # El token NO se imprime: stdout termina en journalctl y /api/system/logs.
+    print("Token de administración en pi/kaax_token.txt (cat pi/kaax_token.txt)")
     asyncio.create_task(telemetry(app))
     await asyncio.Event().wait()
 

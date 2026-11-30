@@ -5,6 +5,11 @@ service cloud.firestore {
     function me()      { return get(/databases/$(db)/documents/users/$(request.auth.uid)).data; }
     function signedIn(){ return request.auth != null; }
     function isAdmin() { return signedIn() && me().role == 'admin' && me().status == 'activo'; }
+    function myTeam()  { return me().get('teamId', '__none__'); }
+    // Campos que cambian en este update (solo vale en update, no en create).
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function shortStr(v, n) { return v is string && v.size() <= n; }
+    function isTeamId(v)    { return v is string && v.matches('^[A-Za-z0-9]{1,40}$'); }
 
     // Claves de administrador: el cliente NUNCA las lee ni escribe.
     // Las reglas sí pueden consultarlas con exists(), y eso valida el alta de admin.
@@ -16,25 +21,67 @@ service cloud.firestore {
       // Cada quien lee su perfil; un admin lee los de su equipo y las solicitudes que le llegan.
       allow read: if signedIn() && (
         request.auth.uid == uid ||
-        (isAdmin() && (resource.data.get('teamId','') == me().get('teamId','__none__') || resource.data.get('requestedTeamId','') == me().get('teamId','__none__')))
+        (isAdmin() && (resource.data.get('teamId','') == myTeam() || resource.data.get('requestedTeamId','') == myTeam()))
       );
 
-      // Alta: técnico libre; admin solo si la clave secreta existe en adminKeys.
-      allow create: if signedIn() && request.auth.uid == uid && (
-        (request.resource.data.role == 'tecnico' && request.resource.data.status == 'pendiente') ||
-        (request.resource.data.role == 'admin'
-          && exists(/databases/$(db)/documents/adminKeys/$(request.resource.data.adminKeyHash)))
-      );
+      // Alta: técnico libre (pendiente y SIN equipo); admin solo con la clave
+      // secreta, y solo para un equipo NUEVO. Antes un admin podía darse de alta
+      // con el teamId de un equipo ajeno y leer todas sus sesiones.
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['email','name','role','status','teamId','requestedTeamId','createdAt','adminKeyHash'])
+        && shortStr(request.resource.data.name, 80)
+        && (
+          (request.resource.data.role == 'tecnico'
+            && request.resource.data.status == 'pendiente'
+            && request.resource.data.get('teamId', '') == ''
+            && !('adminKeyHash' in request.resource.data)
+            && (request.resource.data.get('requestedTeamId', '') == '' || isTeamId(request.resource.data.requestedTeamId)))
+          ||
+          (request.resource.data.role == 'admin'
+            && request.resource.data.status == 'activo'
+            && request.resource.data.adminKeyHash is string
+            && request.resource.data.adminKeyHash.matches('^[0-9a-f]{64}$')
+            && exists(/databases/$(db)/documents/adminKeys/$(request.resource.data.adminKeyHash))
+            && isTeamId(request.resource.data.teamId)
+            && !exists(/databases/$(db)/documents/teams/$(request.resource.data.teamId)))
+        );
 
-      // El propio usuario solo cambia su nombre o a qué equipo pide entrar,
-      // nunca su rol ni su estado: eso lo hace el admin del equipo.
       allow update: if signedIn() && (
+        // El propio usuario: solo su nombre, a qué equipo pide entrar, volver a
+        // "pendiente" al pedirlo, y BORRAR el hash de la clave de admin.
+        // Nunca su rol, su equipo ni activarse solo.
         (request.auth.uid == uid
-          && request.resource.data.role == resource.data.role
-          && request.resource.data.get('teamId','') == resource.data.get('teamId','')
-          && (request.resource.data.status == resource.data.status || request.resource.data.status == 'pendiente'))
+          && changed().hasOnly(['name', 'requestedTeamId', 'status', 'adminKeyHash'])
+          && (!('name' in changed()) || shortStr(request.resource.data.name, 80))
+          && (!('status' in changed()) || request.resource.data.status == 'pendiente')
+          && (!('adminKeyHash' in changed()) || !('adminKeyHash' in request.resource.data))
+          && (!('requestedTeamId' in changed()) || request.resource.data.requestedTeamId == '' || isTeamId(request.resource.data.requestedTeamId)))
         ||
-        (isAdmin() && (resource.data.get('requestedTeamId','') == me().get('teamId','__none__') || resource.data.get('teamId','') == me().get('teamId','__none__')))
+        // Un admin, sobre un TÉCNICO que no es él mismo: aceptar o rechazar una
+        // solicitud a su equipo, o quitar a un miembro de su equipo. Nada más:
+        // ni ascender a admin, ni mover gente (ni a sí mismo) a otro equipo.
+        (isAdmin() && request.auth.uid != uid
+          && resource.data.role == 'tecnico'
+          && request.resource.data.role == 'tecnico'
+          && changed().hasOnly(['status', 'teamId', 'requestedTeamId'])
+          && (
+            // aceptar: pedía mi equipo, entra a mi equipo
+            (resource.data.get('requestedTeamId', '') == myTeam()
+              && request.resource.data.status == 'activo'
+              && request.resource.data.teamId == myTeam()
+              && request.resource.data.requestedTeamId == '')
+            ||
+            // rechazar: pedía mi equipo; su equipo actual no se toca
+            (resource.data.get('requestedTeamId', '') == myTeam()
+              && request.resource.data.status == 'rechazado'
+              && request.resource.data.get('teamId', '') == resource.data.get('teamId', '')
+              && request.resource.data.requestedTeamId == '')
+            ||
+            // quitar: era de mi equipo, queda sin equipo
+            (resource.data.get('teamId', '') == myTeam()
+              && request.resource.data.status == 'pendiente'
+              && request.resource.data.teamId == '')
+          ))
       );
 
       allow delete: if false;
@@ -42,10 +89,15 @@ service cloud.firestore {
 
     match /teams/{tid} {
       allow read: if signedIn();                       // para elegir equipo al registrarse
-      // Solo un admin ya validado crea equipos. La rama antigua permitía a
-      // cualquier usuario firmado crear uno, lo que saltaba la clave secreta.
-      allow create: if isAdmin() && request.resource.data.ownerUid == request.auth.uid;
-      allow update: if isAdmin() && resource.data.ownerUid == request.auth.uid;
+      // Solo un admin ya validado crea equipos, y solo el que reservó en su alta.
+      allow create: if isAdmin() && myTeam() == tid
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['name', 'ownerUid', 'createdAt'])
+        && shortStr(request.resource.data.name, 80);
+      // El dueño solo puede renombrarlo.
+      allow update: if isAdmin() && resource.data.ownerUid == request.auth.uid
+        && changed().hasOnly(['name'])
+        && shortStr(request.resource.data.name, 80);
       allow delete: if false;
 
       // Sesiones compartidas: solo miembros activos del equipo.

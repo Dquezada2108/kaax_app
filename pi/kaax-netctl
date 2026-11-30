@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# KAAX — las ÚNICAS acciones de red que la API puede pedir como root.
+#
+# install.sh copia este archivo a /usr/local/sbin/kaax-netctl (dueño root,
+# 755) y sudoers solo permite ese archivo. Antes sudoers dejaba correr
+# `nmcli *` y `systemd-run --unit=kaax-revert *` sin contraseña, y con ese
+# comodín cualquier fallo en pi_robot.py se volvía root:
+#   sudo systemd-run --unit=kaax-revert /bin/sh -c '...'
+#
+# Uso:
+#   kaax-netctl hotspot          vuelve al hotspot (y desarma el regreso)
+#   kaax-netctl revert-arm N     en N minutos (1–60) vuelve solo al hotspot
+#   kaax-netctl revert-cancel    desarma el regreso automático
+#   kaax-netctl connect          SSID y clave por stdin, una por línea
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+HOTSPOT="Kaax-Hotspot"
+NMCLI=/usr/bin/nmcli
+SYSTEMCTL=/usr/bin/systemctl
+
+fail() { echo "kaax-netctl: $*" >&2; exit 2; }
+
+case "${1:-}" in
+  hotspot)
+    $SYSTEMCTL stop kaax-revert.timer 2>/dev/null || true
+    exec $NMCLI connection up "$HOTSPOT"
+    ;;
+  revert-arm)
+    m="${2:-}"
+    [[ "$m" =~ ^[0-9]{1,2}$ ]] || fail "minutos inválidos"
+    (( m >= 1 && m <= 60 )) || fail "minutos fuera de rango (1–60)"
+    $SYSTEMCTL stop kaax-revert.timer 2>/dev/null || true
+    exec /usr/bin/systemd-run --unit=kaax-revert "--on-active=${m}min" \
+      $NMCLI connection up "$HOTSPOT"
+    ;;
+  revert-cancel)
+    exec $SYSTEMCTL stop kaax-revert.timer
+    ;;
+  connect)
+    ssid=""; psk=""
+    IFS= read -r ssid || true
+    IFS= read -r psk  || true
+    (( ${#ssid} >= 1 && ${#ssid} <= 32 )) || fail "el SSID debe tener de 1 a 32 caracteres"
+    [[ "$ssid" != -* ]]             || fail "el SSID no puede empezar con '-'"
+    [[ "$ssid" != *[[:cntrl:]]* ]]  || fail "el SSID tiene caracteres de control"
+    if [[ -n "$psk" ]]; then
+      (( ${#psk} >= 8 && ${#psk} <= 63 )) || fail "la clave Wi-Fi debe tener de 8 a 63 caracteres"
+      [[ "$psk" != *[[:cntrl:]]* ]]       || fail "la clave tiene caracteres de control"
+      exec $NMCLI device wifi connect "$ssid" password "$psk"
+    fi
+    exec $NMCLI device wifi connect "$ssid"
+    ;;
+  *)
+    fail "uso: kaax-netctl hotspot | revert-arm N | revert-cancel | connect (SSID y clave por stdin)"
+    ;;
+esac

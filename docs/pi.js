@@ -24,12 +24,15 @@ const LS = {
 // Antes había tres ajustes (wsUrl, camUrl, y el /api/gps deducido con un
 // replace sobre camUrl). Ahora hay uno: piUrl. Todo lo demás se deriva.
 const clean = (u) => String(u || "").trim().replace(/\/+$/, "");
+// El WebSocket y el <img> de la cámara no pueden mandar cabeceras, así que el
+// token va en ?token=. Pasa `false` para la versión sin token (mensajes, logs).
+const withToken = (u, on = true) => on && Settings().piToken ? u + "?token=" + encodeURIComponent(Settings().piToken) : u;
 const Url = {
   base: () => clean(Settings().piUrl),
-  ws:   () => clean(Settings().piUrl).replace(/^http/, "ws") + "/ws",
+  ws:   (tok) => withToken(clean(Settings().piUrl).replace(/^http/, "ws") + "/ws", tok),
   api:  (p) => clean(Settings().piUrl) + "/api/" + p.replace(/^\//, ""),
-  cam:  () => clean(Settings().piUrl) + "/camera/stream",
-  snap: () => clean(Settings().piUrl) + "/camera/snapshot",
+  cam:  (tok) => withToken(clean(Settings().piUrl) + "/camera/stream", tok),
+  snap: (tok) => withToken(clean(Settings().piUrl) + "/camera/snapshot", tok),
 };
 let Settings = () => ({ piUrl: "" });      // app.js inyecta el suyo en init()
 

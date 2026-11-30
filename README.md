@@ -45,7 +45,7 @@ Failsafe: si un robot no recibe `CMD` **ni `ROL`** en 1.5 s, se detiene solo —
 5. Ajustes → Transporte *Raspberry Pi · WebSocket*, dirección `https://10.42.0.1:8443` → Guardar → **Conectar**. (Para los Heltec: transporte *USB · Heltec base* y elige el puerto.)
 6. Instálala como app desde la barra de direcciones. Así abre sin internet — ver **§12**.
 
-**Login:** usuarios `quezada`, `yael`, `carvajal`, contraseña inicial `kaax2026`. Cámbiala: en la consola del navegador (F12) ejecuta `KAAX.hash("usuario","nueva")` y pega el hash en `config.users`. El operador que entra queda registrado en cada sesión y en el desglose *Por operador* de Reportes. Es una puerta del lado del cliente (el sitio es estático); quien lea el repo puede ver los hashes, no las contraseñas.
+**Login:** con Firebase configurado (lo normal), cada quien entra con su cuenta de Google o correo. El modo local solo existe si borras la config de Firebase; en ese caso la lista `config.users` viene vacía y creas cada usuario con `KAAX.hash("usuario","contraseña")` en la consola del navegador (F12). No dejes contraseñas por defecto: el repo es público.
 
 `config.js` tiene los valores por defecto (robots, zona, umbrales, ancho de red). `app.js` no lo toca.
 Todo lo que capturas (sesiones, cuadrícula, ajustes, API key) vive en `localStorage` de ese navegador; usa *Exportar JSON* para respaldar.
@@ -149,9 +149,11 @@ bash ~/kaax/pi/install.sh
 - da permisos `sudo` **acotados** (solo `nmcli`, reiniciar el servicio, reiniciar y apagar) en `/etc/sudoers.d/kaax`;
 - publica `kaax.local` por mDNS.
 
-Al terminar imprime el **token de administración**. Cópialo: se pega una vez en *Ajustes → Raspberry* y es lo que autoriza reiniciar o cambiar de red desde la GUI.
+Al terminar imprime el **token** y la **clave del hotspot** (generada al azar si no pasas `KAAX_PSK`). El token se pega una vez en *Ajustes → Raspberry* y lo pide todo lo que toca el robot: el WebSocket de los motores, la cámara, el GPS, el estado, los logs y las acciones de reiniciar o cambiar de red. Nunca se imprime en los logs; si lo pierdes: `cat pi/kaax_token.txt`. Para cambiarlo: borra ese archivo y `sudo systemctl restart kaax`.
 
-Variables opcionales: `KAAX_ID=02 KAAX_SSID=Kaax2 KAAX_PSK=otraclave bash pi/install.sh`.
+La Pi solo acepta peticiones del navegador desde `https://dquezada2108.github.io` y desde sí misma. Si publicas la GUI en otro dominio, agrégalo: `KAAX_ORIGINS=https://tu-dominio` en el servicio.
+
+Variables opcionales: `KAAX_ID=02 KAAX_SSID=Kaax2 KAAX_PSK=una-clave-larga bash pi/install.sh` (8 a 63 caracteres).
 
 ### 3.3 Comprobar
 

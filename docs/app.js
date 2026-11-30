@@ -36,12 +36,16 @@ const PI = window.KaaxPi.init(() => S);
 
 // ---------- helpers ----------------------------------------------------
 const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), 2600); };
+// Escapa texto antes de meterlo en innerHTML. Nombres, equipos, sesiones y
+// redes Wi-Fi llegan de otras personas: sin esto, un nombre con <img onerror>
+// corre como código en la sesión de quien lo mira (XSS almacenado).
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmt = (n, d = 0) => Number(n || 0).toLocaleString("es-MX", { maximumFractionDigits: d, minimumFractionDigits: d });
 const hms = (ms) => { const s = Math.floor(ms / 1000); return [s / 3600, s / 60 % 60, s % 60].map(v => String(Math.floor(v)).padStart(2, "0")).join(":"); };
 const haversine = (a, b) => { const R = 6371000, r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r; const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 const mPerDegLat = 111320;
 const mPerDegLon = (lat) => 111320 * Math.cos(lat * Math.PI / 180);
-const log = (msg, cls = "") => { const el = $("#log"); const ts = new Date().toTimeString().slice(0, 8); el.insertAdjacentHTML("afterbegin", `<div class="${cls}">${ts} ${msg.replace(/</g, "&lt;")}</div>`); while (el.children.length > 200) el.lastChild.remove(); };
+const log = (msg, cls = "") => { const el = $("#log"); const ts = new Date().toTimeString().slice(0, 8); el.insertAdjacentHTML("afterbegin", `<div class="${cls}">${ts} ${esc(msg)}</div>`); while (el.children.length > 200) el.lastChild.remove(); };
 const battClass = (v) => v < CFG.battery.low ? "low" : v < CFG.battery.warn ? "warn" : "";
 const battPct = (v) => Math.max(0, Math.min(100, (v - CFG.battery.min) / (CFG.battery.full - CFG.battery.min) * 100));
 // Solo hay batería que mostrar si el robot la reporta Y la config la habilita.
@@ -68,8 +72,8 @@ const WS = {
   ws: null, alive: false,
   connect() { return new Promise((res, rej) => { const url = KaaxPi.Url.ws(); this.ws = new WebSocket(url); this.ws.onopen = () => { this.alive = true; res(); }; this.ws.onerror = () => rej(new Error(
       url.startsWith("wss")
-        ? "No se pudo abrir " + url + ". Si el certificado de la Pi no está instalado en este equipo, el navegador corta la conexión sin avisar (README §12)."
-        : "No se pudo abrir " + url + ". Una GUI en https no puede usar ws:// — necesitas wss:// (corre pi/setup_tls.sh en la Pi).")); this.ws.onclose = () => { if (this.alive) { this.alive = false; setConn(false); log("WebSocket cerrado", "err"); } }; this.ws.onmessage = (e) => String(e.data).split("\n").map(s => s.trim()).filter(Boolean).forEach(onLine); }); },
+        ? "No se pudo abrir " + KaaxPi.Url.ws(false) + ". Si el certificado de la Pi no está instalado en este equipo, el navegador corta la conexión sin avisar (README §12)."
+        : "No se pudo abrir " + KaaxPi.Url.ws(false) + ". Una GUI en https no puede usar ws:// — necesitas wss:// (corre pi/setup_tls.sh en la Pi).")); this.ws.onclose = () => { if (this.alive) { this.alive = false; setConn(false); log("WebSocket cerrado", "err"); } }; this.ws.onmessage = (e) => String(e.data).split("\n").map(s => s.trim()).filter(Boolean).forEach(onLine); }); },
   send(l) { if (this.ws?.readyState === 1) this.ws.send(l + "\n"); },
   disconnect() { this.alive = false; this.ws?.close(); },
 };
@@ -122,8 +126,8 @@ onLine = (line) => {
 function renderRobots() {
   const now = Date.now();
   $("#robots").innerHTML = Object.values(fleet).map(r => { const age = r.seen ? (now - r.seen) / 1000 : null; const stale = age === null || age > 5; return `
-    <div class="robot ${r.id === Control.target ? "sel" : ""}" data-id="${r.id}">
-      <div class="hd"><span class="nm"><i style="background:${r.color}"></i>${r.name}</span><span class="age ${stale ? "stale" : ""}">${age === null ? "sin datos" : age < 1 ? "ahora" : "hace " + Math.round(age) + " s"}</span></div>
+    <div class="robot ${r.id === Control.target ? "sel" : ""}" data-id="${esc(r.id)}">
+      <div class="hd"><span class="nm"><i style="background:${esc(r.color)}"></i>${esc(r.name)}</span><span class="age ${stale ? "stale" : ""}">${age === null ? "sin datos" : age < 1 ? "ahora" : "hace " + Math.round(age) + " s"}</span></div>
       <div class="grid">
         <span class="k">GPS</span><span class="v">${r.fix ? r.lat.toFixed(5) + ", " + r.lon.toFixed(5) : "sin fix"}</span>
         <span class="k">Velocidad</span><span class="v">${fmt(r.spd, 1)} km/h · ${fmt(r.hdg)}°</span>
@@ -342,7 +346,7 @@ const Session = {
     if (!this.cur) return; const st = this.stats();
     $("#s-timer").textContent = hms(st.dur * 1000);
     $("#s-dist").firstChild.textContent = fmt(st.dist); $("#s-spd").firstChild.textContent = fmt(st.avg, 1); $("#s-area").firstChild.textContent = fmt(st.swept);
-    $("#s-robots").innerHTML = Object.entries(this.cur.robots).map(([id, r]) => `<tr><td>${r.name}</td><td class="num">${fmt(r.dist)}</td><td class="num">${fmt(r.spdN ? r.spdSum / r.spdN : 0, 1)}</td><td class="num">${fmt(r.spdMax, 1)}</td><td class="num">${r.battMin === null ? "—" : fmt(r.battMin, 2) + " V"}</td></tr>`).join("");
+    $("#s-robots").innerHTML = Object.entries(this.cur.robots).map(([id, r]) => `<tr><td>${esc(r.name)}</td><td class="num">${fmt(r.dist)}</td><td class="num">${fmt(r.spdN ? r.spdSum / r.spdN : 0, 1)}</td><td class="num">${fmt(r.spdMax, 1)}</td><td class="num">${r.battMin === null ? "—" : fmt(r.battMin, 2) + " V"}</td></tr>`).join("");
   },
   stop() {
     if (!this.cur) return; const c = this.cur; c.end = Date.now(); c.site = $("#s-site").value; c.ops = $("#s-ops").value; c.notes = $("#s-notes").value;
@@ -376,9 +380,9 @@ const Reports = {
     $("#r-kpis").innerHTML = [["Sesiones", tot.n, ""], ["Material retirado", fmt(tot.kg, 1), "kg"], ["Distancia", fmt(tot.dist / 1000, 2), "km"], ["Tiempo", hms(tot.dur * 1000), ""], ["Área barrida", fmt(tot.area), "m²"], ["Ritmo", fmt(kgh, 2), "kg/h"]].map(([l, n, u]) => `<div class="kpi"><div class="l">${l}</div><div class="n">${n}<span class="u">${u}</span></div></div>`).join("");
     if (!all.length) { $("#r-table").innerHTML = `<div class="empty">Aún no hay sesiones. Inicia una en la pestaña Sesión.</div>`; this.chart?.destroy(); this.chart = null; return; }
     $("#r-table").innerHTML = `<table><thead><tr><th>Fecha</th><th>Operador</th><th>Lugar</th><th class="num">Duración</th><th class="num">m</th><th class="num">km/h</th><th class="num">m²</th>${CFG.contaminants.map(c => `<th class="num">${c.label} kg</th>`).join("")}<th></th></tr></thead><tbody>` +
-      all.slice().reverse().map(s => `<tr><td>${new Date(s.start).toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" })}</td><td>${s.user || s.ops || "—"}</td><td>${s.site || "—"}</td><td class="num">${hms(s.stats.dur * 1000)}</td><td class="num">${fmt(s.stats.dist)}</td><td class="num">${fmt(s.stats.avg, 1)}</td><td class="num">${fmt(s.stats.swept)}</td>${CFG.contaminants.map(c => `<td class="num">${fmt(s.weights?.[c.key] || 0, 1)}</td>`).join("")}<td><button class="btn sm ghost" data-del="${s.id}">borrar</button></td></tr>`).join("") + `</tbody></table>`;
+      all.slice().reverse().map(s => `<tr><td>${new Date(s.start).toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" })}</td><td>${esc(s.user || s.ops || "—")}</td><td>${esc(s.site || "—")}</td><td class="num">${hms(s.stats.dur * 1000)}</td><td class="num">${fmt(s.stats.dist)}</td><td class="num">${fmt(s.stats.avg, 1)}</td><td class="num">${fmt(s.stats.swept)}</td>${CFG.contaminants.map(c => `<td class="num">${fmt(s.weights?.[c.key] || 0, 1)}</td>`).join("")}<td><button class="btn sm ghost" data-del="${esc(s.id)}">borrar</button></td></tr>`).join("") + `</tbody></table>`;
     const byOp = {}; all.forEach(s => { const k = s.user || s.ops || "—"; const o = byOp[k] = byOp[k] || { n: 0, kg: 0, dur: 0, area: 0 }; o.n++; o.kg += this.totalKg(s); o.dur += s.stats.dur; o.area += s.stats.swept; });
-    $("#r-table").insertAdjacentHTML("beforeend", `<h2 style="margin-top:16px">Por operador</h2><table><thead><tr><th>Operador</th><th class="num">Sesiones</th><th class="num">kg</th><th class="num">Tiempo</th><th class="num">m²</th><th class="num">kg/h</th></tr></thead><tbody>` + Object.entries(byOp).map(([k, o]) => `<tr><td>${k}</td><td class="num">${o.n}</td><td class="num">${fmt(o.kg, 1)}</td><td class="num">${hms(o.dur * 1000)}</td><td class="num">${fmt(o.area)}</td><td class="num">${fmt(o.dur ? o.kg / (o.dur / 3600) : 0, 2)}</td></tr>`).join("") + `</tbody></table>`);
+    $("#r-table").insertAdjacentHTML("beforeend", `<h2 style="margin-top:16px">Por operador</h2><table><thead><tr><th>Operador</th><th class="num">Sesiones</th><th class="num">kg</th><th class="num">Tiempo</th><th class="num">m²</th><th class="num">kg/h</th></tr></thead><tbody>` + Object.entries(byOp).map(([k, o]) => `<tr><td>${esc(k)}</td><td class="num">${o.n}</td><td class="num">${fmt(o.kg, 1)}</td><td class="num">${hms(o.dur * 1000)}</td><td class="num">${fmt(o.area)}</td><td class="num">${fmt(o.dur ? o.kg / (o.dur / 3600) : 0, 2)}</td></tr>`).join("") + `</tbody></table>`);
     $$("[data-del]").forEach(b => b.onclick = () => { if (confirm("¿Borrar esta sesión?")) { LS.set("sessions", all.filter(s => s.id !== +b.dataset.del)); KaaxAuth.deleteSession(b.dataset.del).catch(() => {}); this.render(); } });
     const labels = all.map(s => new Date(s.start).toLocaleDateString("es-MX", { day: "2-digit", month: "short" }));
     const ds = CFG.contaminants.map((c, i) => ({ label: c.label, data: all.map(s => s.weights?.[c.key] || 0), backgroundColor: ["#0077b6", "#00b4d8", "#2a9d8f"][i % 3], stack: "kg" }));
@@ -473,7 +477,7 @@ const Auth = {
     $("#l-pass").onkeydown = (e) => { if (e.key === "Enter") $("#l-go").click(); };
     $("#u-go").onclick = async () => { const n = $("#u-name").value.trim(); if (!n) return this.msg("u-err", "Falta tu nombre."); try { this.msg("u-err", "Creando…"); sessionStorage.setItem("kaax.pendingName", n); await KaaxAuth.signUpEmail($("#u-mail").value.trim(), $("#u-pass").value); } catch (e) { this.msg("u-err", this.human(e)); } };
     $("#u-pass").onkeydown = (e) => { if (e.key === "Enter") $("#u-go").click(); };
-    $("#pick-tec").onclick = async () => { this.step("team"); const ts = await KaaxAuth.listTeams(); $("#t-team").innerHTML = ts.length ? ts.map(t => `<option value="${t.id}">${t.name}</option>`).join("") : `<option value="">— aún no hay equipos —</option>`; };
+    $("#pick-tec").onclick = async () => { this.step("team"); const ts = await KaaxAuth.listTeams(); $("#t-team").innerHTML = ts.length ? ts.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("") : `<option value="">— aún no hay equipos —</option>`; };
     $("#pick-adm").onclick = () => this.step("adm");
     $("#a-go").onclick = async () => { const k = $("#a-secret").value.trim(); if (!k) return this.msg("a-err", "Falta la clave secreta."); try { this.msg("a-err", "Creando equipo…"); await KaaxAuth.createProfile({ name: this.pendingName(), role: "admin", adminKey: k, teamName: $("#a-team").value.trim() }); } catch (e) {
       // No enmascarar el error: "clave incorrecta" para cualquier fallo hace
@@ -553,8 +557,8 @@ const Team = {
   async load() {
     const name = await KaaxAuth.teamName(); $("#team-title").textContent = name || "Equipo"; $("#tm-name").value = name;
     const { pending, active } = await KaaxAuth.teamMembers();
-    $("#tm-pending").innerHTML = pending.length ? pending.map(m => `<div class="memrow"><div class="who"><b>${m.name}</b><span>${m.email}</span></div><div style="display:flex;gap:6px"><button class="btn sm primary" data-ok="${m.uid}">Aceptar</button><button class="btn sm" data-no="${m.uid}">Rechazar</button></div></div>`).join("") : `<div class="empty">Nadie está esperando aprobación.</div>`;
-    $("#tm-active").innerHTML = active.length ? active.map(m => `<div class="memrow"><div class="who"><b>${m.name}</b><span>${m.email} · ${m.role}</span></div>${m.role === "admin" ? "" : `<button class="btn sm" data-rm="${m.uid}">Quitar</button>`}</div>`).join("") : `<div class="empty">Aún no hay técnicos activos.</div>`;
+    $("#tm-pending").innerHTML = pending.length ? pending.map(m => `<div class="memrow"><div class="who"><b>${esc(m.name)}</b><span>${esc(m.email)}</span></div><div style="display:flex;gap:6px"><button class="btn sm primary" data-ok="${esc(m.uid)}">Aceptar</button><button class="btn sm" data-no="${esc(m.uid)}">Rechazar</button></div></div>`).join("") : `<div class="empty">Nadie está esperando aprobación.</div>`;
+    $("#tm-active").innerHTML = active.length ? active.map(m => `<div class="memrow"><div class="who"><b>${esc(m.name)}</b><span>${esc(m.email)} · ${esc(m.role)}</span></div>${m.role === "admin" ? "" : `<button class="btn sm" data-rm="${esc(m.uid)}">Quitar</button>`}</div>`).join("") : `<div class="empty">Aún no hay técnicos activos.</div>`;
     $$("[data-ok]").forEach(b => b.onclick = async () => { await KaaxAuth.approve(b.dataset.ok); toast("Técnico aceptado"); this.load(); });
     $$("[data-no]").forEach(b => b.onclick = async () => { await KaaxAuth.reject(b.dataset.no); this.load(); });
     $$("[data-rm]").forEach(b => b.onclick = async () => { if (confirm("¿Quitar a esta persona del equipo?")) { await KaaxAuth.removeMember(b.dataset.rm); this.load(); } });
@@ -575,9 +579,9 @@ const Vision = {
     this.camOn = !this.camOn;
     const img = $("#cam");
     if (this.camOn) {
-      img.src = KaaxPi.Url.cam() + "?t=" + Date.now();
+      { const cam = KaaxPi.Url.cam(); img.src = cam + (cam.includes("?") ? "&" : "?") + "t=" + Date.now(); }
       img.style.display = "block"; $("#cam-off").style.display = "none"; $("#cam-state").textContent = "encendida";
-      img.onerror = () => { $("#cam-off").textContent = "No se pudo abrir el video en " + KaaxPi.Url.cam() + ". Revisa que la Pi esté encendida, que la URL en Ajustes sea correcta y que la CA esté instalada en este equipo."; $("#cam-off").style.display = "block"; img.style.display = "none"; $("#cam-state").textContent = "sin señal"; this.camOn = false; $("#cam-toggle").textContent = "Encender cámara"; };
+      img.onerror = () => { $("#cam-off").textContent = "No se pudo abrir el video en " + KaaxPi.Url.cam(false) + ". Revisa que el token de Ajustes sea el de la Pi, que la Pi esté encendida, que la URL en Ajustes sea correcta y que la CA esté instalada en este equipo."; $("#cam-off").style.display = "block"; img.style.display = "none"; $("#cam-state").textContent = "sin señal"; this.camOn = false; $("#cam-toggle").textContent = "Encender cámara"; };
     } else { img.src = ""; img.style.display = "none"; $("#cam-off").style.display = "block"; $("#cam-off").textContent = "Cámara apagada. Enciéndela para ver el video de la Pi."; $("#cam-state").textContent = "apagada"; if (this.on) this.toggleCV(); }
     $("#cam-toggle").textContent = this.camOn ? "Apagar cámara" : "Encender cámara";
   },
@@ -617,7 +621,7 @@ const Vision = {
       const ctx = this.canvas.getContext("2d");
       ctx.drawImage(img, 0, 0, this.canvas.width, this.canvas.height);
       const preds = (await this.model.predict(this.canvas)).sort((a, b) => b.probability - a.probability);
-      $("#cv-rows").innerHTML = preds.slice(0, 4).map(p => { const pct = p.probability * 100, hit = p.probability >= S.cvth; return `<div class="cvrow"><span>${p.className}</span><span class="meter"><i class="${hit ? "hit" : ""}" style="width:${pct.toFixed(0)}%"></i></span><span class="p">${pct.toFixed(0)}%</span></div>`; }).join("");
+      $("#cv-rows").innerHTML = preds.slice(0, 4).map(p => { const pct = p.probability * 100, hit = p.probability >= S.cvth; return `<div class="cvrow"><span>${esc(p.className)}</span><span class="meter"><i class="${hit ? "hit" : ""}" style="width:${pct.toFixed(0)}%"></i></span><span class="p">${pct.toFixed(0)}%</span></div>`; }).join("");
       const top = preds[0];
       if (top.probability >= S.cvth) { this.hits++; $("#cv-count").textContent = this.hits; Session.onDetection(top.className, top.probability); }
     } catch (e) { /* frame taint or decode issue: skip */ }
@@ -779,14 +783,14 @@ const PiPanel = {
         ["GPS", d.gps.fix ? `fix · ${d.gps.satellites} sat` : (d.gps.port ? "sin fix" : "sin puerto"), ""],
         ["TLS", d.tls ? "activo" : "APAGADO", ""],
       ];
-      $("#pi-kpis").innerHTML = rows.map(([l, n, u]) => `<div class="kpi"><div class="l">${l}</div><div class="n">${n}<span class="u">${u}</span></div></div>`).join("");
+      $("#pi-kpis").innerHTML = rows.map(([l, n, u]) => `<div class="kpi"><div class="l">${esc(l)}</div><div class="n">${esc(n)}<span class="u">${esc(u)}</span></div></div>`).join("");
       $("#pi-net").textContent =
         `modo: ${d.network.mode}   red: ${d.network.ssid || "—"}\nIPs: ${(d.ips || []).join("  ") || "—"}` +
         (d.revert_armed ? "\n⚠ regreso automático al hotspot armado — pulsa «Quedarme en esta red» si esta red te sirve" : "");
       if (!d.tls) log("La Pi corre sin TLS: desde https solo funcionará la simulación.", "err");
     } catch (e) {
       badge.className = "badge"; badge.textContent = "sin respuesta";
-      $("#pi-kpis").innerHTML = `<div class="empty">${e.message}</div>`;
+      $("#pi-kpis").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
     }
   },
 
@@ -801,8 +805,8 @@ const PiPanel = {
     sel.innerHTML = `<option>buscando…</option>`;
     try {
       const d = await KaaxPi.Pi.wifiScan();
-      sel.innerHTML = (d.networks || []).map(n => `<option value="${n.ssid}">${n.ssid} · ${n.signal}%${n.security ? " · " + n.security : " · abierta"}</option>`).join("") || `<option>(ninguna)</option>`;
-    } catch (e) { sel.innerHTML = `<option>${e.message}</option>`; toast(e.message); }
+      sel.innerHTML = (d.networks || []).map(n => `<option value="${esc(n.ssid)}">${esc(n.ssid)} · ${esc(n.signal)}%${n.security ? " · " + esc(n.security) : " · abierta"}</option>`).join("") || `<option>(ninguna)</option>`;
+    } catch (e) { sel.innerHTML = `<option>${esc(e.message)}</option>`; toast(e.message); }
   },
 
   async join() {

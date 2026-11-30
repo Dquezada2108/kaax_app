@@ -32,13 +32,10 @@ window.KAAX_CONFIG = {
   vision: { modelUrl: "", enabled: false, threshold: 0.6 },
 
   // Login local (solo si NO usas Firebase). Hashes = SHA-256 de "usuario:contraseña".
-  // Default password for all three: kaax2026 — change it!
-  // To make a new hash open the browser console on the site and run:  KAAX.hash("usuario","contraseña")
-  users: [
-    { user: "quezada",  name: "Diego Quezada",  hash: "3b9fa33ec20a94141640281ec039f8a32eb64b2dda3cf1f8a04953864e9d5987" },
-    { user: "yael",     name: "Yael García",    hash: "4a7f195f05a4d93d017d8eda0924fb3bfc6a2279cc7e944a4131b8bfb14ffd45" },
-    { user: "carvajal", name: "Carvajal",       hash: "a3241a3c5df842fa83ce10cbbe3eed809c2d3ec896264702738398f41bdd22bb" },
-  ],
+  // Vacío a propósito: este repo es público, y una contraseña por defecto aquí
+  // la conoce cualquiera. Para crear un hash, en la consola del navegador:
+  //   KAAX.hash("usuario","contraseña")   y pega { user, name, hash } aquí.
+  users: [],
   robots: [
     { id: "01", name: "Kaax 1", color: "#0077b6" },
     { id: "02", name: "Kaax 2", color: "#00b4d8" },

@@ -17,7 +17,9 @@ ROOT="$(cd "$HERE/.." && pwd)"                            # .../kaax
 USER_NAME="${SUDO_USER:-$(whoami)}"
 ROBOT_ID="${KAAX_ID:-01}"
 SSID="${KAAX_SSID:-Kaax}"
-PSK="${KAAX_PSK:-kaax2026}"
+# Sin KAAX_PSK: se conserva la clave actual del hotspot, salvo que sea la
+# vieja "kaax2026", que está publicada en el repo. Si no hay, se genera una.
+PSK="${KAAX_PSK:-}"
 HOTSPOT="Kaax-Hotspot"
 SERVICE="kaax"
 
@@ -46,6 +48,14 @@ sudo raspi-config nonint do_serial_cons 1 || true   # consola de login FUERA del
 # arranque, sin servicio aparte. Se recrea desde cero para evitar el perfil a
 # medias que queda tras un apagado sucio.
 echo; echo "==> Configurando el hotspot $SSID…"
+if [[ -z "$PSK" ]]; then
+  PSK="$(sudo nmcli -s -g 802-11-wireless-security.psk connection show "$HOTSPOT" 2>/dev/null || true)"
+  if [[ -z "$PSK" || "$PSK" == "kaax2026" ]]; then
+    PSK="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
+    echo "   Clave nueva del hotspot generada (la ves en el resumen del final)."
+  fi
+fi
+if (( ${#PSK} < 8 || ${#PSK} > 63 )); then echo "!! KAAX_PSK debe tener de 8 a 63 caracteres." >&2; exit 1; fi
 sudo nmcli connection delete "$HOTSPOT" 2>/dev/null || true
 sudo nmcli connection add type wifi ifname wlan0 con-name "$HOTSPOT" ssid "$SSID"
 sudo nmcli connection modify "$HOTSPOT" \
@@ -61,20 +71,25 @@ bash "$HERE/setup_tls.sh"
 # ---- 5. permisos sudo acotados ---------------------------------------------
 # La GUI necesita reiniciar el servicio y cambiar de red. En vez de correr todo
 # como root, damos permiso sin contraseña solo a estos comandos concretos.
+# Nada de comodines sobre nmcli o systemd-run: con `systemd-run ... *` el
+# usuario del servicio podía correr cualquier cosa como root. Las acciones de
+# red pasan por kaax-netctl, una copia que es de root y valida sus argumentos.
 echo; echo "==> Permisos sudo mínimos…"
+sudo install -o root -g root -m 755 "$HERE/kaax-netctl" /usr/local/sbin/kaax-netctl
 sudo tee /etc/sudoers.d/kaax > /dev/null <<EOF
 # Generado por kaax/pi/install.sh — permisos mínimos para la API de administración
 $USER_NAME ALL=(root) NOPASSWD: /usr/bin/systemctl restart $SERVICE, \\
   /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, \\
-  /usr/bin/systemctl stop kaax-revert.timer, \\
-  /usr/bin/systemd-run --unit=kaax-revert *, \\
-  /usr/bin/nmcli *
+  /usr/local/sbin/kaax-netctl hotspot, \\
+  /usr/local/sbin/kaax-netctl revert-cancel, \\
+  /usr/local/sbin/kaax-netctl connect, \\
+  /usr/local/sbin/kaax-netctl revert-arm *
 EOF
 sudo chmod 440 /etc/sudoers.d/kaax
 sudo visudo -c -f /etc/sudoers.d/kaax
 
 # Leer los logs del servicio sin ser root.
-sudo usermod -aG adm,systemd-journal,dialout,gpio "$USER_NAME" 2>/dev/null || true
+sudo usermod -aG systemd-journal,dialout,gpio "$USER_NAME" 2>/dev/null || true
 
 # ---- 6. servicio systemd ---------------------------------------------------
 # WorkingDirectory sale de $HERE, que es la ruta real donde está este script.

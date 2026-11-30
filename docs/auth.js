@@ -50,7 +50,13 @@ async function init() {
   return new Promise((res) => {
     authM.onAuthStateChanged(fb.auth, async (u) => {
       user = u;
-      try { profile = u ? await loadProfile(u.uid) : null; }
+      try {
+        profile = u ? await loadProfile(u.uid) : null;
+        // Perfiles de admin creados antes de este cambio todavía guardan el hash.
+        // Sin await: offline, updateDoc no resuelve hasta volver a línea y
+        // bloquearía la entrada a la app.
+        if (profile && "adminKeyHash" in profile) { dropAdminHash(u.uid); delete profile.adminKeyHash; }
+      }
       catch (e) { console.warn("Perfil desde caché falló:", e.message); profile = null; }
       ready = true; emit(); res(true);
     });
@@ -78,6 +84,10 @@ const pendingCount = () => pending.size;
 
 const uref = (uid) => fb.d.doc(fb.db, "users", uid);
 async function loadProfile(uid) { const s = await fb.d.getDoc(uref(uid)); return s.exists() ? { uid, ...s.data() } : null; }
+async function dropAdminHash(uid) {
+  try { await fb.d.updateDoc(uref(uid), { adminKeyHash: fb.d.deleteField() }); }
+  catch (e) { console.warn("No se pudo borrar adminKeyHash del perfil:", e.message); }
+}
 
 async function sha256(t) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
@@ -103,6 +113,10 @@ async function createProfile({ name, role, adminKey, teamName, requestedTeamId }
     doc.requestedTeamId = "";
     await fb.d.setDoc(uref(user.uid), doc);
     await fb.d.setDoc(teamRef, { name: teamName || ("Equipo de " + doc.name), ownerUid: user.uid, createdAt: Date.now() });
+    // El hash ya cumplió (las reglas lo validaron al crear el perfil). Si se
+    // queda en el perfil, otros admins del equipo lo pueden leer, y el hash
+    // basta para dar de alta más admins sin saber la clave.
+    await dropAdminHash(user.uid);
   } else {
     doc.status = "pendiente"; doc.teamId = ""; doc.requestedTeamId = requestedTeamId || "";
     await fb.d.setDoc(uref(user.uid), doc);

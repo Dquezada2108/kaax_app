@@ -9,7 +9,8 @@ the GUI from a phone/tablet, or keep the base far from the laptop.
 
 Run:   python3 pi_bridge.py [--port /dev/ttyUSB0] [--http 8080]
 Open:  http://kaax.local:8080   (GUI served from ../docs — same files as GitHub Pages)
-Set Ajustes → Transporte = "Raspberry Pi · WebSocket", URL = ws://kaax.local:8080/ws
+Set Ajustes → Transporte = "Raspberry Pi · WebSocket", URL = https://kaax.local:8443
+and paste the token from pi/kaax_token.txt (the WebSocket and /api/ai require it)
 
 Also exposes POST /api/ai → https://ollama.com/api/chat (header X-Ollama-Key)
 so the GUI can use Ollama Cloud even if the browser blocks the direct call.
@@ -17,6 +18,9 @@ so the GUI can use Ollama Cloud even if the browser blocks the direct call.
 import argparse, asyncio, glob, json, os, ssl, sys
 import serial            # pyserial
 from aiohttp import web, ClientSession
+
+# Mismo token y lista blanca de orígenes que pi_robot.py: ver kaax_security.py
+from kaax_security import security_mw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.join(HERE, "..", "docs")
@@ -86,19 +90,6 @@ async def ca_cert(request):
     return web.FileResponse(f, headers={"Content-Type": "application/x-x509-ca-cert",
                                         "Content-Disposition": 'attachment; filename="kaax-ca.crt"'})
 
-@web.middleware
-async def cors_mw(request, handler):
-    """La GUI ahora puede vivir en GitHub Pages, o sea otro origen."""
-    h = {"Access-Control-Allow-Origin": request.headers.get("Origin", "*"),
-         "Access-Control-Allow-Headers": "Content-Type, X-Ollama-Key, X-Kaax-Token",
-         "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Vary": "Origin"}
-    if request.method == "OPTIONS":
-        return web.Response(status=204, headers=h)
-    resp = await handler(request)
-    for k, v in h.items():
-        resp.headers.setdefault(k, v)
-    return resp
-
 def ssl_context():
     crt, key = os.path.join(CERT_DIR, "kaax.crt"), os.path.join(CERT_DIR, "kaax.key")
     if not (os.path.exists(crt) and os.path.exists(key)):
@@ -128,7 +119,7 @@ def main():
     ap.add_argument("--https", type=int, default=8443)
     a = ap.parse_args()
     port = find_port(a.port)
-    app = web.Application(middlewares=[cors_mw])
+    app = web.Application(middlewares=[security_mw])
     app["ser"] = serial.Serial(port, a.baud, timeout=1)
     print("Estación base en", port)
     app.add_routes([web.get("/ws", ws_handler), web.post("/api/ai", ai_proxy),

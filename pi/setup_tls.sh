@@ -20,7 +20,9 @@ mkdir -p "$DIR"; cd "$DIR"
 HOSTNAME_SHORT="$(hostname -s 2>/dev/null || hostname)"
 # La IP del hotspot de NetworkManager es siempre 10.42.0.1; añadimos también las
 # que tenga la Pi ahora mismo, para que el certificado sirva en tu red de casa.
-IPS="10.42.0.1 127.0.0.1 $(hostname -I 2>/dev/null || true)"
+# Solo IPv4: la CA está restringida a rangos privados IPv4 (ver nameConstraints),
+# y una IPv6 en el certificado haría que el navegador lo rechace completo.
+IPS="10.42.0.1 127.0.0.1 $(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | tr '\n' ' ' || true)"
 
 echo "==> Nombres que cubrirá el certificado:"
 echo "    DNS: kaax.local, ${HOSTNAME_SHORT}.local, ${HOSTNAME_SHORT}, localhost"
@@ -30,15 +32,35 @@ echo "    IP : $(echo $IPS | tr ' ' ',')"
 # Los identificadores de clave (SKI/AKI) NO son opcionales: sin ellos los
 # verificadores estrictos rechazan la cadena con "Missing Authority Key
 # Identifier" — y el fallo aparece como un WebSocket que no abre, sin más pista.
-cat > ca-ext.cnf <<'CAEXT'
+#
+# nameConstraints: esta CA se instala como raíz de confianza en laptops y
+# teléfonos. Sin restricciones, quien robe la Pi (o su tarjeta SD) puede firmar
+# un certificado para google.com o tu banco y tus equipos lo creerían. Con
+# ellas, la CA solo vale para nombres .local, el nombre de la Pi, localhost y
+# IPs privadas.
+cat > ca-ext.cnf <<CAEXT
 [ext]
 basicConstraints=critical,CA:TRUE,pathlen:0
 keyUsage=critical,keyCertSign,cRLSign
 subjectKeyIdentifier=hash
+nameConstraints=critical,permitted;DNS:local,permitted;DNS:${HOSTNAME_SHORT},permitted;DNS:localhost,permitted;IP:10.0.0.0/255.0.0.0,permitted;IP:172.16.0.0/255.240.0.0,permitted;IP:192.168.0.0/255.255.0.0,permitted;IP:127.0.0.0/255.0.0.0
 CAEXT
+
+# Una CA vieja (sin nameConstraints) se reemplaza solo si lo pides, porque
+# obliga a reinstalarla en cada equipo:   KAAX_NEW_CA=1 bash pi/setup_tls.sh
+if [[ -f kaax-ca.key && "${KAAX_NEW_CA:-0}" == "1" ]]; then
+  echo "==> KAAX_NEW_CA=1: archivo la CA anterior y creo una nueva."
+  ts="$(date +%Y%m%d-%H%M%S)"
+  mv kaax-ca.key "kaax-ca.key.old-$ts"; mv kaax-ca.crt "kaax-ca.crt.old-$ts"
+  rm -f kaax-ca.srl
+fi
 
 if [[ -f kaax-ca.key ]]; then
   echo "==> Ya existe una CA; la reutilizo (así no reinstalas nada en tus equipos)."
+  if ! openssl x509 -in kaax-ca.crt -noout -text | grep -q "Name Constraints"; then
+    echo "   ⚠ Esta CA no tiene nameConstraints: puede firmar cualquier sitio."
+    echo "     Para cambiarla: KAAX_NEW_CA=1 bash pi/setup_tls.sh, y reinstala la CA en tus equipos."
+  fi
 else
   echo "==> Creando la autoridad raíz Kaax…"
   openssl genrsa -out kaax-ca.key 4096 2>/dev/null
