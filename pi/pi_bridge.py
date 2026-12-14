@@ -15,7 +15,7 @@ and paste the token from pi/kaax_token.txt (the WebSocket and /api/ai require it
 Also exposes POST /api/ai → https://ollama.com/api/chat (header X-Ollama-Key)
 so the GUI can use Ollama Cloud even if the browser blocks the direct call.
 """
-import argparse, asyncio, glob, json, os, ssl, sys
+import argparse, asyncio, glob, os, ssl, sys
 import serial            # pyserial
 from aiohttp import web, ClientSession
 

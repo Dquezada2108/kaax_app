@@ -22,6 +22,9 @@ SSID="${KAAX_SSID:-Kaax}"
 PSK="${KAAX_PSK:-}"
 HOTSPOT="Kaax-Hotspot"
 SERVICE="kaax"
+# Rama que sigue este robot. Solo CI mueve robot-stable, y solo con el Quality
+# Gate en verde (ver ARQUITECTURA.md §6.2). KAAX_BRANCH=main para desarrollo.
+BRANCH="${KAAX_BRANCH:-robot-stable}"
 
 echo "==> Usuario   : $USER_NAME"
 echo "==> Proyecto  : $ROOT"
@@ -37,6 +40,26 @@ sudo apt-get update -qq
 sudo apt-get install -y -qq python3-pip python3-lgpio avahi-daemon openssl git
 # --break-system-packages: Bookworm marca el Python del sistema como gestionado.
 pip3 install -r "$HERE/requirements.txt" --break-system-packages --quiet
+
+# ---- 1b. rama que sigue el robot -------------------------------------------
+# El botón "Actualizar" de la GUI hace git pull --ff-only de la rama actual.
+# Dejarla en robot-stable significa que a los robots solo llega código que pasó
+# CI y SonarQube, no lo último que entró a main.
+if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+  # Un token en la URL del remote queda en .git/config para quien copie la
+  # carpeta (ARQUITECTURA.md, hallazgo 0).
+  if git -C "$ROOT" remote get-url origin 2>/dev/null | grep -q '://[^/]*@'; then
+    echo "!! El remote origin tiene credenciales en la URL. Revoca ese token y corre:"
+    echo "     git -C \"$ROOT\" remote set-url origin https://github.com/Dquezada2108/kaax_app.git"
+  fi
+  echo; echo "==> Siguiendo la rama $BRANCH…"
+  if git -C "$ROOT" fetch -q origin "$BRANCH" 2>/dev/null; then
+    git -C "$ROOT" checkout -q -B "$BRANCH" --track "origin/$BRANCH" \
+      || echo "   (no pude cambiar a $BRANCH; ¿hay cambios locales? revisa git status)"
+  else
+    echo "   (origin/$BRANCH aún no existe; la Pi se queda en $(git -C "$ROOT" branch --show-current))"
+  fi
+fi
 
 # ---- 2. serie para el GPS --------------------------------------------------
 echo; echo "==> Habilitando el UART para el GPS…"
@@ -137,6 +160,7 @@ systemctl is-active --quiet $SERVICE \
   && echo "  Servicio      ✓ corriendo" \
   || { echo "  Servicio      ✗ FALLÓ — mira: sudo journalctl -u $SERVICE -n 40 --no-pager"; }
 echo "  Hotspot       $SSID / $PSK  (canal 6, 2.4 GHz)"
+echo "  Rama          $(git -C "$ROOT" branch --show-current 2>/dev/null || echo '?')"
 echo "  Direcciones   https://kaax.local:8443   https://10.42.0.1:8443"
 echo "  CA para tus   http://$IP:8080/ca.crt"
 echo "  dispositivos  (instálala una vez por equipo — ver arriba)"

@@ -1,0 +1,13 @@
+# gitleaks: reglas por defecto + excepciones justificadas.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Excepciones revisadas a mano"
+# La apiKey web de Firebase es pública por diseño: identifica el proyecto, no
+# da acceso. La protección son las reglas de Firestore, la restricción por
+# dominio en Google Cloud y App Check (ARQUITECTURA.md §8, hallazgo 8).
+regexTarget = "match"
+regexes = ['''AIzaSyBICGYUg5bsXQY9a7pv_aATZgjRDLoH-5M''']
+# Token falso que usan las pruebas del robot.
+stopwords = ["token-de-prueba"]
