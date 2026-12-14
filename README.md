@@ -153,7 +153,9 @@ Al terminar imprime el **token** y la **clave del hotspot** (generada al azar si
 
 La Pi solo acepta peticiones del navegador desde `https://dquezada2108.github.io` y desde sí misma. Si publicas la GUI en otro dominio, agrégalo: `KAAX_ORIGINS=https://tu-dominio` en el servicio.
 
-Variables opcionales: `KAAX_ID=02 KAAX_SSID=Kaax2 KAAX_PSK=una-clave-larga bash pi/install.sh` (8 a 63 caracteres).
+La Pi queda en la rama **`robot-stable`**, que solo mueve CI cuando el Quality Gate de SonarQube sale en verde (ver `ARQUITECTURA.md` §6). El botón *Actualizar* trae esa rama, no lo último de `main`.
+
+Variables opcionales: `KAAX_ID=02 KAAX_SSID=Kaax2 KAAX_PSK=una-clave-larga KAAX_BRANCH=main bash pi/install.sh` (clave de 8 a 63 caracteres; `KAAX_BRANCH=main` solo para desarrollo).
 
 ### 3.3 Comprobar
 
@@ -369,7 +371,7 @@ Pestaña **Raspberry**. Todo lo que cambia algo pide el token de *Ajustes*.
 
 - **Estado** — servicio, tiempo encendida, temperatura, disco, GPS, cuántas GUIs hay conectadas y si TLS está activo.
 - **Registro del servicio** — las últimas líneas de `journalctl -u kaax`, sin SSH.
-- **Acciones** — reiniciar el servicio, actualizar desde GitHub (`git pull` + reinicio), reiniciar y **apagar**. Apaga siempre desde aquí antes de cortar la corriente: un apagón sucio es lo que dejó el hotspot a medias aquella vez.
+- **Acciones** — reiniciar el servicio, actualizar desde GitHub (`git pull` de `robot-stable` + reinicio), reiniciar y **apagar**. Apaga siempre desde aquí antes de cortar la corriente: un apagón sucio es lo que dejó el hotspot a medias aquella vez.
 - **Red de la Pi** — pasarla a tu WiFi de casa (para actualizar o descargar) y regresarla al hotspot.
 
 ### La red de seguridad del cambio de red

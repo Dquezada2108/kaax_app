@@ -1,0 +1,23 @@
+# Lint del código del robot. Se revisan errores reales (nombres sin definir,
+# imports sin usar, sintaxis) y no el estilo compacto que ya usa el código
+# (varias sentencias por línea, imports juntos): reescribirlo no aporta nada.
+target-version = "py311"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "S"]
+ignore = [
+  "E401",  # varios imports en una línea
+  "E701",  # if x: y
+  "E702",  # a; b
+  "E731",  # lambda asignada
+  "E741",  # variable llamada l
+  "S104",  # escuchar en 0.0.0.0 es el punto (hotspot)
+  "S603",  # subprocess sin shell y con lista: es el uso seguro
+  "S607",  # comandos del sistema (nmcli, systemctl) por nombre
+  "S110",  # try/except/pass a propósito en bucles de hardware
+  "S112",  # try/except/continue: una trama o puerto malo no debe tirar el bucle
+  "B904",  # raise dentro de except sin from
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]   # assert y tokens falsos en pruebas

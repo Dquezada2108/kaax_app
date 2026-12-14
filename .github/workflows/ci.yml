@@ -1,0 +1,102 @@
+# Puerta de seguridad (ARQUITECTURA.md §6–7, fase 1).
+#
+# Cada PR y cada push a main pasa por el job `quality`: secretos, lint, pruebas
+# del robot, auditoría de dependencias y SonarQube Cloud con Quality Gate.
+# Solo si pasa en main se publica la web y se mueve `robot-stable`, la rama que
+# siguen los robots. Nada llega a Pages ni a una Pi sin gate verde.
+#
+# Mientras la web siga en docs/ (sin npm), el análisis cubre docs/ y pi/.
+# En la fase 2 (React + monorepo) se agregan npm ci, eslint, tsc, vitest y las
+# pruebas de firestore.rules en el emulador.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }                 # Sonar y gitleaks necesitan historial
+
+      # ---- secretos ------------------------------------------------------
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+      # ---- robot (Python) ------------------------------------------------
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"                 # la de Raspberry Pi OS Bookworm
+          cache: pip
+          cache-dependency-path: pi/requirements*.txt
+      - run: pip install -r pi/requirements.txt -r pi/requirements-dev.txt
+      - run: ruff check pi
+      - name: pytest (paro automático, token, CORS, puerto 8080)
+        run: pytest pi/tests --cov=pi --cov-report=xml:pi/coverage.xml --cov-report=term
+      - run: pip-audit -r pi/requirements.txt
+
+      # ---- web (JS sin build todavía) -----------------------------------
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: sintaxis de docs/*.js
+        run: for f in docs/*.js; do node --check "$f"; done
+
+      # ---- puerta de seguridad ------------------------------------------
+      - name: comprobar SONAR_TOKEN
+        env: { SONAR_TOKEN: "${{ secrets.SONAR_TOKEN }}" }
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::Falta el secreto SONAR_TOKEN (ARQUITECTURA.md §6.1). Sin él no hay Quality Gate y no se despliega nada."
+            exit 1
+          fi
+      - uses: SonarSource/sonarqube-scan-action@v5
+        env: { SONAR_TOKEN: "${{ secrets.SONAR_TOKEN }}" }
+        with:
+          args: -Dsonar.qualitygate.wait=true    # falla si el gate está en rojo
+
+  deploy-web:
+    needs: quality                               # sin gate verde no hay despliegue
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    concurrency: { group: deploy-web, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: docs }
+      - id: pages
+        uses: actions/deploy-pages@v4
+
+  release-robot:
+    needs: quality
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+    concurrency: { group: release-robot, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: mover robot-stable a este commit
+        # Los robots siguen solo esta rama (pi/install.sh). Sin --force: si
+        # alguien la movió a mano, el push falla en vez de pisarlo.
+        run: git push origin "HEAD:refs/heads/robot-stable"

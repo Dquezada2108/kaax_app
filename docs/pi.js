@@ -170,7 +170,9 @@ async function registerSW() {
 /** ¿Está la app lista para abrirse sin internet? */
 async function offlineReady() {
   if (!("caches" in window)) return false;
-  try { return (await caches.has("kaax-shell-v1")) && !!navigator.serviceWorker.controller; }
+  // Cualquier versión del caché de la app sirve (sw.js sube el número en cada
+  // cambio; antes aquí estaba fijo en v1 y la app nunca se daba por lista).
+  try { return (await caches.keys()).some(k => k.startsWith("kaax-shell-")) && !!navigator.serviceWorker.controller; }
   catch { return false; }
 }
 

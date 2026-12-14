@@ -12,3 +12,10 @@ pi/kaax_token.txt
 __pycache__/
 *.pyc
 venv/
+
+# Pruebas y cobertura
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+pi/coverage.xml

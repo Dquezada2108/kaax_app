@@ -1,0 +1,6 @@
+# Solo para desarrollo y CI: pruebas, lint y auditoría. La Pi no los necesita.
+pytest>=8
+pytest-aiohttp>=1.0
+pytest-cov>=5
+ruff>=0.6
+pip-audit>=2.7

@@ -25,12 +25,12 @@ CABLEADO (numeración BCM, Pi 5)
 Arranca:  python3 pi_robot.py --id 01
 Abre:     https://kaax.local:8443   (o la GUI de GitHub Pages apuntando aquí)
 """
-import argparse, asyncio, json, os, secrets, shutil, ssl, subprocess, sys, time
+import argparse, asyncio, os, shutil, socket, ssl, subprocess, time
 
 from aiohttp import web, ClientSession
 
 # Token, CORS con lista blanca y middleware que exige ambos: ver kaax_security.py
-from kaax_security import TOKEN, cors, need_token, redact, security_mw
+from kaax_security import cors, need_token, redact, security_mw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.join(HERE, "..", "docs")
@@ -198,16 +198,27 @@ def poll_gps():
     except Exception as e:
         print("poll_gps:", e)
 
+def failsafe(now=None):
+    """Paro automático: si algo gira y no llega orden en FAILSAFE_S, alto total.
+    Devuelve True si tuvo que parar. Separado del bucle para poder probarlo."""
+    now = time.time() if now is None else now
+    if moving() and now - state["last_cmd"] > FAILSAFE_S:
+        all_stop(); print("failsafe: alto (motores y rodillos)")
+        return True
+    return False
+
+def telemetry_line(rid):
+    # b1/b2 vacíos a propósito: este robot no tiene medición de batería.
+    return (f"KAAX,{rid},{state['lat']:.6f},{state['lon']:.6f},,,"
+            f"{state['fix']},{state['spd']:.2f},{state['hdg']:.0f}")
+
 async def telemetry(app):
     rid = app["id"]
     while True:
         await asyncio.sleep(TELEMETRY_S)
         poll_gps()
-        if moving() and time.time() - state["last_cmd"] > FAILSAFE_S:
-            all_stop(); print("failsafe: alto (motores y rodillos)")
-        # b1/b2 vacíos a propósito: este robot no tiene medición de batería.
-        msg = (f"KAAX,{rid},{state['lat']:.6f},{state['lon']:.6f},,,"
-               f"{state['fix']},{state['spd']:.2f},{state['hdg']:.0f}")
+        failsafe()
+        msg = telemetry_line(rid)
         for ws in list(clients):
             try: await ws.send_str(msg)
             except Exception: clients.discard(ws)
@@ -325,13 +336,13 @@ async def system_status(request):
     ok_git, gitrev = run(["git", "-C", os.path.join(HERE, ".."), "rev-parse", "--short", "HEAD"])
 
     return web.json_response({
-        "hostname": os.uname().nodename,
+        "hostname": socket.gethostname(),
         "robot_id": request.app["id"],
         "uptime_s": int(up or 0),
         "temp_c": temp,
         "disk_free_gb": round(du.free / 1e9, 1),
         "disk_total_gb": round(du.total / 1e9, 1),
-        "load": os.getloadavg()[0],
+        "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
         "service": svc.strip() if ok_svc or svc else "desconocido",
         "network": net_mode(),
         "ips": ips(),
@@ -346,7 +357,10 @@ async def system_status(request):
     })
 
 async def system_logs(request):
-    n = min(int(request.query.get("lines", 60)), 500)
+    try:
+        n = max(1, min(int(request.query.get("lines", 60)), 500))
+    except ValueError:
+        n = 60
     # Solo el log del servicio. Antes, si fallaba, caía al journal COMPLETO de
     # la Pi, que incluye los comandos de sudo con sus argumentos.
     ok, out = run(["journalctl", "-u", SERVICE_NAME, "-n", str(n), "--no-pager", "--output", "short-iso"])
@@ -480,6 +494,24 @@ def build_app(robot_id, tls):
         print("Nota: no hay carpeta docs/. Sirvo solo la API; abre la GUI publicada.")
     return app
 
+CA_ONLY = """<!doctype html><meta charset=utf-8><title>Kaax · certificado</title>
+<p>Este puerto solo sirve para descargar el certificado: <a href="/ca.crt">kaax-ca.crt</a>.
+<p>La interfaz y la API están en <b>https</b>, puerto 8443."""
+
+async def ca_index(request):
+    return web.Response(text=CA_ONLY, content_type="text/html")
+
+def build_ca_app():
+    """El puerto http (8080) cuando hay TLS: solo entrega la CA. Antes servía
+    toda la API sin cifrar, así que el token y las órdenes viajaban en claro
+    (ARQUITECTURA.md §8, hallazgo 4)."""
+    app = web.Application()
+    app.add_routes([
+        web.get("/ca.crt", ca_cert),
+        web.get("/", ca_index),
+    ])
+    return app
+
 def ssl_context():
     crt, key = os.path.join(CERT_DIR, "kaax.crt"), os.path.join(CERT_DIR, "kaax.key")
     if not (os.path.exists(crt) and os.path.exists(key)):
@@ -494,19 +526,22 @@ async def run_servers(robot_id, http_port, https_port):
     runner = web.AppRunner(app)
     await runner.setup()
 
-    await web.TCPSite(runner, "0.0.0.0", http_port).start()
-    print(f"HTTP  en http://0.0.0.0:{http_port}")
     if ctx:
         await web.TCPSite(runner, "0.0.0.0", https_port, ssl_context=ctx).start()
         print(f"HTTPS en https://0.0.0.0:{https_port}  ← usa esta desde GitHub Pages")
+        ca_runner = web.AppRunner(build_ca_app())
+        await ca_runner.setup()
+        await web.TCPSite(ca_runner, "0.0.0.0", http_port).start()
+        print(f"HTTP  en http://0.0.0.0:{http_port}  (solo /ca.crt)")
     else:
+        await web.TCPSite(runner, "0.0.0.0", http_port).start()
+        print(f"HTTP  en http://0.0.0.0:{http_port}")
         print("Sin certificados: solo http. Corre pi/setup_tls.sh para habilitar wss://\n"
               "  (sin TLS, la GUI de GitHub Pages NO podrá conectarse por bloqueo de contenido mixto)")
 
     # El token NO se imprime: stdout termina en journalctl y /api/system/logs.
     print("Token de administración en pi/kaax_token.txt (cat pi/kaax_token.txt)")
-    asyncio.create_task(telemetry(app))
-    await asyncio.Event().wait()
+    await telemetry(app)                  # corre para siempre: es el bucle principal
 
 def main():
     ap = argparse.ArgumentParser()
